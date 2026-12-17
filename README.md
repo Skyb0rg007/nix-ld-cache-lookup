@@ -6,17 +6,19 @@ that [`patchelf`](https://github.com/nixos/patchelf) can create.
 
 ## Unfinished Parts
 
-- Make plugin independent of libc (`-ffreestanding`)
-  - This is the reason you see crashes on startup when mixing glibc versions.
-- More defensive programming (see TODOs)
-- Handle `?<dir>` cache entries
+- Programs with only a few libraries start slightly slower
+- 32-bit programs print a warning, because they can't load the 64-bit plugin
+- Barely tested on anything but x86_64
 
 ## How to Try
 
 ```console
 $ nix develop
- ... this will compile a while ...
 
-$ as --version
+$ file --version
 ... you will see debug output from the LD_AUDIT plugin ...
 ```
+
+Unset `NIX_LD_CACHE_DEBUG` to disable the debug output.
+
+Run the tests with `nix flake check`.
