@@ -1,0 +1,71 @@
+Based on https://github.com/NixOS/nixpkgs/pull/535735
+
+diff --git a/pkgs/build-support/setup-hooks/generate-ld-cache.sh b/pkgs/build-support/setup-hooks/generate-ld-cache.sh
+new file mode 100644
+index 0000000..55b9536
+--- /dev/null
++++ b/pkgs/build-support/setup-hooks/generate-ld-cache.sh
+@@ -0,0 +1,24 @@
++# shellcheck shell=bash
++
++# Register late to run after autoPatchelfHook, which changes the RPATH.
++preFixupHooks+=(_registerGenerateLDCache)
++
++_registerGenerateLDCache() {
++    postFixupHooks+=(_generateLDCache)
++}
++
++_generateLDCache() {
++    if [ -n "${dontGenerateLDCache-}" ] || [ -n "${dontPatchELF-}" ]; then return; fi
++
++    local -a flags=()
++    concatTo flags patchelfFlags
++
++    local output file
++    for output in $(getAllOutputNames); do
++        while IFS= read -r -d '' file; do
++            if ! isELF "$file"; then continue; fi
++            @patchelf@ "${flags[@]}" --build-resolution-cache "$file" ||
++                echo "warning: failed to generate LD cache for $file" >&2
++        done < <(find "${!output}" -type f -print0)
++    done
++}
+diff --git a/pkgs/stdenv/linux/default.nix b/pkgs/stdenv/linux/default.nix
+index f0d8ff0..697592e 100644
+--- a/pkgs/stdenv/linux/default.nix
++++ b/pkgs/stdenv/linux/default.nix
+@@ -704,7 +704,8 @@ in
+           prevStage.patchelf
+           # Many tarballs come with obsolete config.sub/config.guess that don't recognize aarch64.
+           prevStage.updateAutotoolsGnuConfigScriptsHook
+-        ];
++        ]
++        ++ lib.optionals (localSystem.libc == "glibc") [ prevStage.generateLdCacheHook ];
+ 
+         cc = prevStage.gcc;
+ 
+@@ -815,6 +816,7 @@ in
+             prevStage.updateAutotoolsGnuConfigScriptsHook
+             prevStage.updateAutotoolsGnuConfigScriptsHook.gnu_config
+           ]
++          ++ lib.optionals (localSystem.libc == "glibc") [ prevStage.generateLdCacheHook ]
+           ++ [
+             gcc-unwrapped.gmp
+             gcc-unwrapped.libmpc
+diff --git a/pkgs/top-level/all-packages.nix b/pkgs/top-level/all-packages.nix
+index f3eeaa8..2852eba 100644
+--- a/pkgs/top-level/all-packages.nix
++++ b/pkgs/top-level/all-packages.nix
+@@ -307,6 +307,12 @@ with pkgs;
+     meta.license = lib.licenses.mit;
+   } ../build-support/setup-hooks/update-autotools-gnu-config-scripts.sh;
+ 
++  generateLdCacheHook = makeSetupHook { name = "generate-ld-cache-hook"; } (
++    replaceVars ../build-support/setup-hooks/generate-ld-cache.sh {
++      patchelf = lib.getExe patchelf;
++    }
++  );
++
+   buildEnv = callPackage ../build-support/buildenv { }; # not actually a package
+ 
+   buildFHSEnv = buildFHSEnvBubblewrap;

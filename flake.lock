@@ -2,40 +2,39 @@
   "nodes": {
     "nixpkgs": {
       "locked": {
-        "lastModified": 1785002425,
-        "narHash": "sha256-rCqwU3mVE8uUvXtn2SkiO4hMUt2cYhT8Q/Yp+LgLEQA=",
-        "owner": "blitz",
+        "lastModified": 1797070276,
+        "narHash": "sha256-rCwnYl/LGCUti5euZgbdAjospR4xTimM/ckR9q2v/l4=",
+        "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "29607508b9c3a89a8001dda3c3597136fd31dbeb",
+        "rev": "34a330d911c886a9dc03e604025079859aedcf8c",
         "type": "github"
       },
       "original": {
-        "owner": "blitz",
+        "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "29607508b9c3a89a8001dda3c3597136fd31dbeb",
+        "rev": "34a330d911c886a9dc03e604025079859aedcf8c",
         "type": "github"
       }
     },
-    "nixpkgs-with-cache": {
+    "nixpkgs-patcher": {
       "locked": {
-        "lastModified": 1789940191,
-        "narHash": "sha256-92NOp9KTiDQRgwozv5CBt8nCxHqJmgGApVCtSML6JGA=",
-        "owner": "blitz",
-        "repo": "nixpkgs",
-        "rev": "1c2352db868944b5aa39895217faae9d8e155983",
+        "lastModified": 1793529490,
+        "narHash": "sha256-AfocpOlYMgrEgE9j0OumoQGe1Uwke4k7vtzfffUl+tE=",
+        "owner": "gepbird",
+        "repo": "nixpkgs-patcher",
+        "rev": "e5f4b45fb4f0fc81dae025c173648cccbefca569",
         "type": "github"
       },
       "original": {
-        "owner": "blitz",
-        "ref": "glibc-resolution-cache",
-        "repo": "nixpkgs",
+        "owner": "gepbird",
+        "repo": "nixpkgs-patcher",
         "type": "github"
       }
     },
     "root": {
       "inputs": {
         "nixpkgs": "nixpkgs",
-        "nixpkgs-with-cache": "nixpkgs-with-cache"
+        "nixpkgs-patcher": "nixpkgs-patcher"
       }
     }
   },

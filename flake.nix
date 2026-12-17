@@ -2,41 +2,54 @@
   description = "Nix Shared Library Cache Lookup PoC";
 
   inputs = {
-    # Chosen to have the same glibc version as the
-    # glibc-resolution-cache below. It also has a new
-    # patchelf. Unfortunately, this means you will compile a while.
-    #
-    # We could use the glibc-resolution-cache branch here, but some
-    # derivations don't evaluate (e.g. pkgs.hello ...).
-    nixpkgs.url = "github:blitz/nixpkgs/29607508b9c3a89a8001dda3c3597136fd31dbeb";
+    # Merge of https://github.com/NixOS/nixpkgs/pull/582116 (patchelf 0.19.3)
+    # into staging. The toolchain is in the binary cache.
+    nixpkgs.url = "github:NixOS/nixpkgs/34a330d911c886a9dc03e604025079859aedcf8c";
 
-    # This is Domen's PR branch minus the actual glibc patch. So
-    # everything from this branch has a shared library cache baked in
-    # via patchelf.
-    # 
-    # Here is Domen's branch for reference:
-    # https://github.com/NixOS/nixpkgs/pull/535735
-    nixpkgs-with-cache.url = "github:blitz/nixpkgs/glibc-resolution-cache";
+    nixpkgs-patcher.url = "github:gepbird/nixpkgs-patcher";
   };
 
-  outputs = inputs: {
-    packages = builtins.mapAttrs
-      (system: pkgs: {
-        default = pkgs.callPackage ./package.nix { };
-      })
-      inputs.nixpkgs.legacyPackages;
+  outputs =
+    inputs:
+    let
+      forAllSystems =
+        f:
+        inputs.nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (
+          system: f inputs.nixpkgs.legacyPackages.${system} inputs.self.packages.${system}
+        );
+    in
+    {
+      packages = forAllSystems (
+        pkgs: _:
+        let
+          patchedNixpkgs = inputs.nixpkgs-patcher.lib.patchNixpkgs {
+            inherit (inputs) nixpkgs;
+            # bat is not in the binary cache and only prints failed patches.
+            pkgs = pkgs // {
+              bat = pkgs.writeShellScriptBin "bat" ''cat "''${@: -1}"'';
+            };
+            patches = [ ./patches/generate-ld-cache-hook.patch ];
+          };
+        in
+        {
+          default = pkgs.callPackage ./package.nix { };
 
-    devShells = builtins.mapAttrs
-      (system: pkgs: {
-        default = pkgs.mkShell {
-          packages = [
-            # Some binaries with the dynamic loader cache built in.
-            inputs.nixpkgs-with-cache.legacyPackages.${system}.binutils
-          ];
+          # A binary with the dynamic loader cache built in.
+          file = (import patchedNixpkgs { inherit (pkgs.stdenv.hostPlatform) system; }).file;
+        }
+      );
 
-          env.LD_AUDIT = "${inputs.self.packages.${system}.default}/lib/libnix_cache_lookup.so";
-        };
-      })
-      inputs.nixpkgs.legacyPackages;
-  };
+      devShells = forAllSystems (
+        pkgs: packages: {
+          default = pkgs.mkShellNoCC {
+            packages = [ packages.file ];
+
+            env = {
+              LD_AUDIT = "${packages.default}/lib/libnix_cache_lookup.so";
+              NIX_LD_CACHE_DEBUG = "1";
+            };
+          };
+        }
+      );
+    };
 }
