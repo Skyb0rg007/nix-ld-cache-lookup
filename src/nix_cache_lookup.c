@@ -18,12 +18,6 @@
 
 #define ALIGN_UP(x, align) (((x) + (align) - 1) & ~((uint64_t)(align) - 1))
 
-#define LOG(...)                                                               \
-  do {                                                                         \
-    if (debug)                                                                 \
-      fprintf(stderr, "nix-ld-cache: " __VA_ARGS__);                           \
-  } while (0)
-
 static bool debug;
 static bool enabled;
 static const ElfW(Phdr) *main_phdr;
@@ -38,10 +32,15 @@ static size_t length_until(const char *s, const char *separators) {
   return len;
 }
 
-static bool is_missing(const char *path) {
-  int err = _sys_faccessat(AT_FDCWD, path, R_OK, 0);
+static void log_lookup(const char *name, const char *result) {
+  const char *parts[] = {"nix-ld-cache: ", name, " -> ",
+                         result ? result : "NOTFOUND", "\n"};
 
-  return err == -ENOENT || err == -ENOTDIR;
+  if (!debug)
+    return;
+
+  for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++)
+    write(STDERR_FILENO, parts[i], strlen(parts[i]));
 }
 
 static bool is_mapped(const ElfW(Phdr) *phdr, size_t phnum,
@@ -125,26 +124,34 @@ static bool has_run_path(const struct link_map *map) {
   return false;
 }
 
+static bool may_exist(const char *dir, size_t dir_len, const char *name) {
+  char path[PATH_MAX];
+  size_t name_len = strlen(name);
+
+  if (dir_len + 1 + name_len >= sizeof(path))
+    return true;
+
+  memcpy(path, dir, dir_len);
+  path[dir_len] = '/';
+  memcpy(path + dir_len + 1, name, name_len + 1);
+
+  int err = _sys_faccessat(AT_FDCWD, path, R_OK, 0);
+  return err != -ENOENT && err != -ENOTDIR;
+}
+
 /* If in doubt, this returns true and we let the loader search. */
 static bool may_contain(const char *dir, size_t dir_len, const char *name) {
-  char path[PATH_MAX];
-  int len = dir_len;
-
   /* The loader would have to expand $ORIGIN. */
-  if (dir_len >= PATH_MAX || memchr(dir, '$', dir_len))
+  if (memchr(dir, '$', dir_len))
     return true;
 
-  if (len == 0) {
+  if (dir_len == 0) {
     dir = ".";
-    len = 1;
+    dir_len = 1;
   }
 
-  snprintf(path, sizeof(path), "%.*s/%s", len, dir, name);
-  if (!is_missing(path))
-    return true;
-
-  snprintf(path, sizeof(path), "%.*s/glibc-hwcaps", len, dir);
-  return !is_missing(path);
+  return may_exist(dir, dir_len, name) ||
+         may_exist(dir, dir_len, "glibc-hwcaps");
 }
 
 static bool library_path_may_contain(const char *name) {
@@ -189,7 +196,8 @@ static const char *resolve(const char *paths, const char *name) {
     size_t len = length_until(paths, ":");
 
     if (paths[0] == '=' && len <= sizeof(result)) {
-      strlcpy(result, paths + 1, len);
+      memcpy(result, paths + 1, len - 1);
+      result[len - 1] = '\0';
       if (access(result, R_OK) == 0)
         return result;
     } else if (paths[0] != '?' || may_contain(paths + 1, len - 1, name)) {
@@ -287,11 +295,6 @@ char *la_objsearch(const char *name, uintptr_t *cookie, unsigned int flag) {
   if (paths && !library_path_may_contain(name))
     result = resolve(paths, name);
 
-  if (!result) {
-    LOG("NOTFOUND: %s\n", name);
-    return (char *)name;
-  }
-
-  LOG("FOUND: %s -> %s\n", name, result);
-  return (char *)result;
+  log_lookup(name, result);
+  return (char *)(result ? result : name);
 }

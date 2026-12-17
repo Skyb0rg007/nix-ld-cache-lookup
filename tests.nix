@@ -56,29 +56,29 @@ runCommandCC "nix-cache-lookup-tests" { nativeBuildInputs = [ patchelf ]; } ''
       -Wl,-rpath,$PWD/hint:$PWD/outer
     patchelf --build-resolution-cache $kind
 
-    check "FOUND: libouter.so -> $PWD/outer/libouter.so" ./$kind
-    check "FOUND: libinner.so -> $PWD/inner/libinner.so" ./$kind
+    check "libouter.so -> $PWD/outer/libouter.so" ./$kind
+    check "libinner.so -> $PWD/inner/libinner.so" ./$kind
 
-    check "NOTFOUND: libouter.so" LD_LIBRARY_PATH=/missing:$PWD/override ./$kind
-    check "NOTFOUND: libouter.so" LD_LIBRARY_PATH='$ORIGIN/override' ./$kind
-    (cd override; check "NOTFOUND: libouter.so" LD_LIBRARY_PATH=: ../$kind)
-    check "FOUND: libouter.so" LD_LIBRARY_PATH=/missing:$PWD/inner ./$kind
+    check "libouter.so -> NOTFOUND" LD_LIBRARY_PATH=/missing:$PWD/override ./$kind
+    check "libouter.so -> NOTFOUND" LD_LIBRARY_PATH='$ORIGIN/override' ./$kind
+    (cd override; check "libouter.so -> NOTFOUND" LD_LIBRARY_PATH=: ../$kind)
+    check "libouter.so -> $PWD/outer" LD_LIBRARY_PATH=/missing:$PWD/inner ./$kind
     check "" ${glibc}/lib/ld-linux-*.so.* --library-path override ./$kind
 
-    audit=$plugin:$PWD/other.so check "FOUND: libouter.so" ./$kind
-    audit=$PWD/other.so:$plugin check "FOUND: libouter.so" ./$kind
+    audit=$plugin:$PWD/other.so check "libouter.so -> $PWD/outer" ./$kind
+    audit=$PWD/other.so:$plugin check "libouter.so -> $PWD/outer" ./$kind
 
     # Created after the cache
     cp -r override hint
-    check "NOTFOUND: libouter.so" ./$kind
+    check "libouter.so -> NOTFOUND" ./$kind
     rm -r hint
     mkdir -p hint/glibc-hwcaps
-    check "NOTFOUND: libouter.so" ./$kind
+    check "libouter.so -> NOTFOUND" ./$kind
     rm -r hint
 
     # The cached path doesn't exist anymore
     mv outer moved
-    check "NOTFOUND: libouter.so" LD_LIBRARY_PATH=moved ./$kind
+    check "libouter.so -> NOTFOUND" LD_LIBRARY_PATH=moved ./$kind
     mv moved outer
   done
 
