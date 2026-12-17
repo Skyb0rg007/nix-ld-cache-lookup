@@ -12,8 +12,6 @@ shared_library(
   c_args: [
     '-ffreestanding',
     '-fno-stack-protector',
-    '-DNOLIBC_NO_RUNTIME',
-    '-DNOLIBC_IGNORE_ERRNO',
   ],
   link_args: [
     '-nostdlib',

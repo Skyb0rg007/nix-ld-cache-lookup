@@ -142,18 +142,4 @@
 	_arg4 ? -_num : _num;                                                 \
 })
 
-/* startup code */
-void __attribute__((weak, noreturn)) __nolibc_entrypoint __nolibc_no_stack_protector
-_start(void)
-{
-	__asm__ volatile (
-		"br $gp, 0f\n"               /* setup $gp, so that 'lda' works                */
-		"0: ldgp $gp, 0($gp)\n"
-		"lda $27, _start_c\n"        /* setup current function address for _start_c   */
-		"mov $sp, $16\n"             /* save argc pointer to $16, as arg1 of _start_c */
-		"br  _start_c\n"             /* transfer to c runtime                         */
-	);
-	__nolibc_entrypoint_epilogue();
-}
-
 #endif /* _NOLIBC_ARCH_ALPHA_H */

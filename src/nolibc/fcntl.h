@@ -29,23 +29,6 @@
 })
 
 /*
- * int openat(int dirfd, const char *path, int flags[, mode_t mode]);
- */
-
-static __attribute__((unused))
-int _sys_openat(int dirfd, const char *path, int flags, mode_t mode)
-{
-	return __nolibc_syscall4(__NR_openat, dirfd, path, flags, mode);
-}
-
-static __attribute__((unused))
-int openat(int dirfd, const char *path, int flags, ...)
-{
-	return __sysret(_sys_openat(dirfd, path, __nolibc_open_flags(flags),
-						 __nolibc_open_mode(flags)));
-}
-
-/*
  * int open(const char *path, int flags[, mode_t mode]);
  */
 
@@ -59,16 +42,6 @@ static __attribute__((unused))
 int open(const char *path, int flags, ...)
 {
 	return __sysret(_sys_open(path, __nolibc_open_flags(flags), __nolibc_open_mode(flags)));
-}
-
-/*
- * int creat(const char *path, mode_t mode);
- */
-
-static __attribute__((unused))
-int creat(const char *path, mode_t mode)
-{
-	return open(path, O_CREAT | O_WRONLY | O_TRUNC, mode);
 }
 
 #endif /* _NOLIBC_FCNTL_H */

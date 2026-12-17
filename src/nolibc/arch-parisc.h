@@ -160,46 +160,12 @@
 	_ret;                                                                 \
 })
 
-#ifndef NOLIBC_NO_RUNTIME
-/* startup code */
-void __attribute__((weak, noreturn)) __nolibc_entrypoint __nolibc_no_stack_protector _start(void)
-{
-	__asm__ volatile (
-#ifdef __LP64__
-		".import __gp\n"               /* Set up the dp register */
-		"ldil L%__gp, %dp\n"
-		"ldo R%__gp(%dp), %dp\n"
-#else
-		".import $global$\n"           /* Set up the dp register */
-		"ldil L%$global$, %dp\n"
-		"ldo R%$global$(%dp), %dp\n"
-#endif
-
-		"b _start_c\n"                 /* Call _start_c, the load below is executed first */
-
-		"ldo -4(%r24), %r26\n"         /* The sp register is special on parisc.
-						* r24 points to argv. Subtract 4 to get &argc.
-						* Pass that as first argument to _start_c.
-						*/
-	);
-	__nolibc_entrypoint_epilogue();
-}
-#endif /* NOLIBC_NO_RUNTIME */
-
 #ifdef __LP64__
 /*
  * This override is normally only meant for 32-bit architectures.
  * But parisc 64-bit has __NR_ftruncate64, so this path is taken.
  * Add an unused second argument to satisfy the calling convention.
  */
-static __attribute__((unused))
-int _sys_ftruncate64(int fd, uint64_t length, uint64_t unused)
-{
-	(void)unused;
-
-	return __nolibc_syscall2(__NR_ftruncate64, fd, length);
-}
-#define _sys_ftruncate64 _sys_ftruncate64
 #endif
 
 #endif /* _NOLIBC_ARCH_PARISC_H */

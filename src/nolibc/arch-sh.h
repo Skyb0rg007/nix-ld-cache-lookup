@@ -142,27 +142,6 @@
 	_ret;                                                                 \
 })
 
-#ifndef NOLIBC_NO_RUNTIME
-/* startup code */
-void _start_wrapper(void);
-void __attribute__((weak, noreturn)) __nolibc_entrypoint __nolibc_no_stack_protector _start_wrapper(void)
-{
-	__asm__ volatile (
-		".global _start\n"           /* The C function will have a prologue,         */
-		".type _start, @function\n"  /* corrupting "sp"                              */
-		".weak _start\n"
-		"_start:\n"
-
-		"mov sp, r4\n"               /* save argc pointer to r4, as arg1 of _start_c */
-		"bsr _start_c\n"             /* transfer to c runtime                        */
-		"nop\n"                      /* delay slot                                   */
-
-		".size _start, .-_start\n"
-	);
-	__nolibc_entrypoint_epilogue();
-}
-#endif /* NOLIBC_NO_RUNTIME */
-
 static __attribute__((unused))
 ssize_t _sys_pread(int fd, void *buf, size_t count, off_t offset)
 {
@@ -170,13 +149,5 @@ ssize_t _sys_pread(int fd, void *buf, size_t count, off_t offset)
 				 __NOLIBC_LLARGPART(offset, 0), __NOLIBC_LLARGPART(offset, 1));
 }
 #define _sys_pread _sys_pread
-
-static __attribute__((unused))
-ssize_t _sys_pwrite(int fd, const void *buf, size_t count, off_t offset)
-{
-	return __nolibc_syscall6(__NR_pwrite64, fd, buf, count, 0,
-				 __NOLIBC_LLARGPART(offset, 0), __NOLIBC_LLARGPART(offset, 1));
-}
-#define _sys_pwrite _sys_pwrite
 
 #endif /* _NOLIBC_ARCH_SH_H */

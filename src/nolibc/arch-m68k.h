@@ -128,16 +128,5 @@
 	_num;                                                                 \
 })
 
-#ifndef NOLIBC_NO_RUNTIME
-void _start(void);
-void __attribute__((weak, noreturn)) __nolibc_entrypoint __nolibc_no_stack_protector _start(void)
-{
-	__asm__ volatile (
-		"movel %sp, %sp@-\n"
-		"jsr _start_c\n"
-	);
-	__nolibc_entrypoint_epilogue();
-}
-#endif /* NOLIBC_NO_RUNTIME */
 
 #endif /* _NOLIBC_ARCH_M68K_H */

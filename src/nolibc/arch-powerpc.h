@@ -63,7 +63,6 @@
 	_ret;                                                                \
 })
 
-
 #define __nolibc_syscall2(num, arg1, arg2)                                   \
 ({                                                                           \
 	register long _ret  __asm__ ("r3");                                  \
@@ -82,7 +81,6 @@
 	);                                                                   \
 	_ret;                                                                \
 })
-
 
 #define __nolibc_syscall3(num, arg1, arg2, arg3)                             \
 ({                                                                           \
@@ -103,7 +101,6 @@
 	);                                                                   \
 	_ret;                                                                \
 })
-
 
 #define __nolibc_syscall4(num, arg1, arg2, arg3, arg4)                       \
 ({                                                                           \
@@ -126,7 +123,6 @@
 	);                                                                   \
 	_ret;                                                                \
 })
-
 
 #define __nolibc_syscall5(num, arg1, arg2, arg3, arg4, arg5)                 \
 ({                                                                           \
@@ -174,52 +170,6 @@
 	);                                                                   \
 	_ret;                                                                \
 })
-
-#if !defined(__powerpc64__) && !defined(__clang__)
-/* FIXME: For 32-bit PowerPC, with newer gcc compilers (e.g. gcc 13.1.0),
- * "omit-frame-pointer" fails with __attribute__((no_stack_protector)) but
- * works with __attribute__((__optimize__("-fno-stack-protector")))
- */
-#ifdef __nolibc_no_stack_protector
-#undef __nolibc_no_stack_protector
-#define __nolibc_no_stack_protector __attribute__((__optimize__("-fno-stack-protector")))
-#endif
-#endif /* !__powerpc64__ */
-
-#ifndef NOLIBC_NO_RUNTIME
-/* startup code */
-void __attribute__((weak, noreturn)) __nolibc_entrypoint __nolibc_no_stack_protector _start(void)
-{
-#ifdef __powerpc64__
-#if _CALL_ELF == 2
-	/* with -mabi=elfv2, save TOC/GOT pointer to r2
-	 * r12 is global entry pointer, we use it to compute TOC from r12
-	 * https://www.llvm.org/devmtg/2014-04/PDFs/Talks/Euro-LLVM-2014-Weigand.pdf
-	 * https://refspecs.linuxfoundation.org/ELF/ppc64/PPC-elf64abi.pdf
-	 */
-	__asm__ volatile (
-		"addis  2, 12, .TOC. - _start@ha\n"
-		"addi   2,  2, .TOC. - _start@l\n"
-	);
-#endif /* _CALL_ELF == 2 */
-
-	__asm__ volatile (
-		"mr     3, 1\n"         /* save stack pointer to r3, as arg1 of _start_c */
-		"li     0, 0\n"         /* zero the frame pointer                        */
-		"stdu   1, -32(1)\n"    /* the initial stack frame                       */
-		"bl     _start_c\n"     /* transfer to c runtime                         */
-	);
-#else
-	__asm__ volatile (
-		"mr     3, 1\n"         /* save stack pointer to r3, as arg1 of _start_c */
-		"li     0, 0\n"         /* zero the frame pointer                        */
-		"stwu   1, -16(1)\n"    /* the initial stack frame                       */
-		"bl     _start_c\n"     /* transfer to c runtime                         */
-	);
-#endif
-	__nolibc_entrypoint_epilogue();
-}
-#endif /* NOLIBC_NO_RUNTIME */
 
 #if !defined(__powerpc64__)
 #define __NOLIBC_PAD_64BIT_SYSCALL_ARGUMENT_PAIR

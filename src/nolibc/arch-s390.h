@@ -8,8 +8,6 @@
 
 #include "types.h"
 
-#include <linux/sched.h>
-#include <linux/signal.h>
 #include <linux/unistd.h>
 
 #include "compiler.h"
@@ -143,20 +141,6 @@
 	_arg1;								\
 })
 
-#ifndef NOLIBC_NO_RUNTIME
-/* startup code */
-void __attribute__((weak, noreturn)) __nolibc_entrypoint __nolibc_no_stack_protector _start(void)
-{
-	__asm__ volatile (
-		"lgr	%r2, %r15\n"          /* save stack pointer to %r2, as arg1 of _start_c */
-		"aghi	%r15, -160\n"         /* allocate new stackframe                        */
-		"xc	0(8,%r15), 0(%r15)\n" /* clear backchain                                */
-		"brasl	%r14, _start_c\n"     /* transfer to c runtime                          */
-	);
-	__nolibc_entrypoint_epilogue();
-}
-#endif /* NOLIBC_NO_RUNTIME */
-
 struct s390_mmap_arg_struct {
 	unsigned long addr;
 	unsigned long len;
@@ -182,19 +166,5 @@ void *_sys_mmap(void *addr, size_t length, int prot, int flags, int fd,
 	return (void *)__nolibc_syscall1(__NR_mmap, &args);
 }
 #define _sys_mmap _sys_mmap
-
-static __attribute__((unused))
-pid_t _sys_fork(void)
-{
-	return __nolibc_syscall5(__NR_clone, 0, SIGCHLD, 0, 0, 0);
-}
-#define _sys_fork _sys_fork
-
-static __attribute__((unused))
-pid_t _sys_vfork(void)
-{
-	return __nolibc_syscall5(__NR_clone, 0, CLONE_VM | CLONE_VFORK | SIGCHLD, 0, 0, 0);
-}
-#define _sys_vfork _sys_vfork
 
 #endif /* _NOLIBC_ARCH_S390_H */

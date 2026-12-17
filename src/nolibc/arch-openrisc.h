@@ -135,26 +135,5 @@
 	_num;                                                                 \
 })
 
-#ifndef NOLIBC_NO_RUNTIME
-/* startup code */
-void _start_wrapper(void);
-void __attribute__((weak,noreturn))
-__nolibc_entrypoint __nolibc_no_stack_protector
-_start_wrapper(void)
-{
-	__asm__ volatile (
-		".global _start\n"           /* The C function will have a prologue,         */
-		".type _start, @function\n"  /* corrupting "sp/r1"                           */
-		".weak _start\n"
-		"_start:\n"
-
-		"l.jal _start_c\n"           /* transfer to c runtime                        */
-		"l.or r3,r1,r1\n"            /* save stack pointer to r3, as arg1 of _start_c */
-
-		".size _start, .-_start\n"
-	);
-	__nolibc_entrypoint_epilogue();
-}
-#endif /* NOLIBC_NO_RUNTIME */
 
 #endif /* _NOLIBC_ARCH_OPENRISC_H */

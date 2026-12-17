@@ -262,29 +262,6 @@
 
 #endif /* _ABIO32 */
 
-#ifndef NOLIBC_NO_RUNTIME
-/* startup code, note that it's called __start on MIPS */
-void __start(void);
-void __attribute__((weak, noreturn)) __nolibc_entrypoint __nolibc_no_stack_protector __start(void)
-{
-	__asm__ volatile (
-		"move  $a0, $sp\n"       /* save stack pointer to $a0, as arg1 of _start_c */
-#if defined(_ABIO32)
-		"addiu $sp, $sp, -16\n"  /* the callee expects to save a0..a3 there        */
-#endif /* _ABIO32 */
-		"lui $t9, %hi(_start_c)\n" /* ABI requires current function address in $t9 */
-		"ori $t9, %lo(_start_c)\n"
-#if defined(_ABI64)
-		"lui  $t0, %highest(_start_c)\n"
-		"ori  $t0, %higher(_start_c)\n"
-		"dsll $t0, 0x20\n"
-		"or   $t9, $t0\n"
-#endif /* _ABI64 */
-		"jalr $t9\n"             /* transfer to c runtime                          */
-	);
-	__nolibc_entrypoint_epilogue();
-}
-#endif /* NOLIBC_NO_RUNTIME */
 
 #if defined(_ABIO32)
 #define __NOLIBC_PAD_64BIT_SYSCALL_ARGUMENT_PAIR

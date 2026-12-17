@@ -43,35 +43,4 @@ void *mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
 	return ret;
 }
 
-static __attribute__((unused))
-void *_sys_mremap(void *old_address, size_t old_size, size_t new_size, int flags, void *new_address)
-{
-	return (void *)(unsigned long)__nolibc_syscall5(__NR_mremap, old_address, old_size,
-							new_size, flags, new_address);
-}
-
-static __attribute__((unused))
-void *mremap(void *old_address, size_t old_size, size_t new_size, int flags, void *new_address)
-{
-	void *ret = _sys_mremap(old_address, old_size, new_size, flags, new_address);
-
-	if ((unsigned long)ret >= -4095UL) {
-		SET_ERRNO(-(long)ret);
-		ret = MAP_FAILED;
-	}
-	return ret;
-}
-
-static __attribute__((unused))
-int _sys_munmap(void *addr, size_t length)
-{
-	return __nolibc_syscall2(__NR_munmap, addr, length);
-}
-
-static __attribute__((unused))
-int munmap(void *addr, size_t length)
-{
-	return __sysret(_sys_munmap(addr, length));
-}
-
 #endif /* _NOLIBC_SYS_MMAN_H */
