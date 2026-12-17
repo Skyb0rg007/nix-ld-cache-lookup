@@ -1,0 +1,86 @@
+# The plugin must find the same libraries as the loader does without it.
+{
+  runCommandCC,
+  patchelf,
+  glibc,
+  plugin,
+}:
+runCommandCC "nix-cache-lookup-tests" { nativeBuildInputs = [ patchelf ]; } ''
+  plugin=${plugin}/lib/libnix_cache_lookup.so
+
+  # outer/libouter.so needs inner/libinner.so
+  mkdir inner outer override
+  echo 'const char *inner(void) { return "inner"; }' > inner.c
+  echo 'const char *inner(void); const char *outer(void) { return inner(); }' > outer.c
+  echo 'const char *outer(void) { return "override"; }' > override.c
+  $CC -shared -o inner/libinner.so inner.c
+  $CC -shared -o outer/libouter.so outer.c -Linner -linner -Wl,-rpath,$PWD/inner
+  $CC -shared -o override/libouter.so override.c
+  patchelf --build-resolution-cache outer/libouter.so
+
+  cat > main.c <<'END'
+  #define _GNU_SOURCE
+  #include <dlfcn.h>
+  #include <stdio.h>
+  const char *outer(void);
+  int main(void) {
+    Dl_info info;
+    dladdr(dlsym(RTLD_DEFAULT, "outer"), &info);
+    printf("%s from %s\n", outer(), info.dli_fname);
+  }
+  END
+
+  # An audit plugin with a library that calls dlopen()
+  echo '#include <dlfcn.h>
+    int helper(void) { return dlopen("libinner.so", RTLD_NOW) != 0; }' > helper.c
+  echo 'int helper(void);
+    unsigned int la_version(unsigned int version) { return version; }
+    void la_preinit(void *cookie) { if (!helper()) __builtin_trap(); }' > other.c
+  $CC -shared -o libhelper.so helper.c -Wl,-rpath,$PWD/inner
+  $CC -shared -o other.so other.c -L. -lhelper -Wl,-rpath,$PWD
+
+  # Usage: check <expected log line or empty> <command...>
+  check() {
+    local log=$1
+    shift
+    echo "Checking: $*"
+    env "$@" > expected
+    env LD_AUDIT=''${audit:-$plugin} NIX_LD_CACHE_DEBUG=1 "$@" > actual 2> log
+    cat actual log
+    diff expected actual
+    if [ -n "$log" ]; then grep -F "$log" log; else [ ! -s log ]; fi
+  }
+
+  for kind in pie no-pie; do
+    $CC -$kind -o $kind main.c -Louter -louter -Wl,-rpath-link,inner \
+      -Wl,-rpath,$PWD/hint:$PWD/outer
+    patchelf --build-resolution-cache $kind
+
+    check "FOUND: libouter.so -> $PWD/outer/libouter.so" ./$kind
+    check "FOUND: libinner.so -> $PWD/inner/libinner.so" ./$kind
+
+    check "NOTFOUND: libouter.so" LD_LIBRARY_PATH=/missing:$PWD/override ./$kind
+    check "NOTFOUND: libouter.so" LD_LIBRARY_PATH='$ORIGIN/override' ./$kind
+    (cd override; check "NOTFOUND: libouter.so" LD_LIBRARY_PATH=: ../$kind)
+    check "FOUND: libouter.so" LD_LIBRARY_PATH=/missing:$PWD/inner ./$kind
+    check "" ${glibc}/lib/ld-linux-*.so.* --library-path override ./$kind
+
+    audit=$plugin:$PWD/other.so check "FOUND: libouter.so" ./$kind
+    audit=$PWD/other.so:$plugin check "FOUND: libouter.so" ./$kind
+
+    # Created after the cache
+    cp -r override hint
+    check "NOTFOUND: libouter.so" ./$kind
+    rm -r hint
+    mkdir -p hint/glibc-hwcaps
+    check "NOTFOUND: libouter.so" ./$kind
+    rm -r hint
+
+    # The cached path doesn't exist anymore
+    mv outer moved
+    check "NOTFOUND: libouter.so" LD_LIBRARY_PATH=moved ./$kind
+    mv moved outer
+  done
+
+  touch $out
+''

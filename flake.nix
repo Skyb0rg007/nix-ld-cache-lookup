@@ -51,5 +51,11 @@
           };
         }
       );
+
+      checks = forAllSystems (
+        pkgs: packages: {
+          default = pkgs.callPackage ./tests.nix { plugin = packages.default; };
+        }
+      );
     };
 }
