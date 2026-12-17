@@ -1,199 +1,297 @@
-#define _GNU_SOURCE
-
-#include <assert.h>
-#include <elf.h>
-#include <link.h>
-#include <stdbool.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/auxv.h>
-#include <sys/stat.h>
-
 /*
- * XXX TODO XXX: This plugin links against glibc, which is a problem: If you use it
- * in a program that uses another glibc version this results in sadness.
- *
- * So we'll need to replace all libc functionality and build this with:
- * -nostdlib -ffreestanding -fno-stack-protector
+ * This plugin is loaded into programs that use arbitrary glibc versions, so it
+ * can't link against libc. Use nolibc instead.
  */
+#include "nolibc.h"
 
-/*
- * The descriptor is a sequence of NUL-terminated (needed, path-list)
- * string pairs, where each path-list element is either
- * =<absolute-path> for a directly resolved library or ?<dir> for a
- * directory the loader must still search itself (used for
- * $ORIGIN-relative and glibc-hwcaps directories).
- *
- * So far, I haven't found a good example of ?<dir> where the
- * directory actually exists...
- */
+#include <linux/auxvec.h>
 
-#define MAX_CACHE_LEN 1024
-#define MAX_LOCATIONS 16
+#include "rtld_audit.h"
 
-#if 1
-#define LOG(...) fprintf(stderr, __VA_ARGS__)
-#else
-#define LOG(...) ((void)0)
-#endif
+#define MAX_PHDRS 64
 
-struct so_entry {
-  const char *so_name;
-  const char *location[MAX_LOCATIONS];
-};
+#define NOTE_NAME "NixOS"
+#define NOTE_TYPE 0x63a86cb6U
 
-/*
- * We store the cache in a preparsed form here. This also allows is to
- * ignore ?<dir> entries pointing to directories that don't exist.
- */
-static struct so_entry cache[MAX_CACHE_LEN];
+/* glibc initializes cookies to a pointer, so mark the ones we have set. */
+#define COOKIE_HAS_CACHE ((uintptr_t)1)
 
-static void parse_entry(const char *key, const char *value,
-                        struct so_entry *out) {
-  LOG("Parsing locations for: %s\n", key);
-  out->so_name = key;
+#define ALIGN_UP(x, align) (((x) + (align) - 1) & ~((uint64_t)(align) - 1))
 
-  /* strtok modifies the value it parses. */
-  /* TODO Handle strdup returning NULL. */
-  char *copied_value = strdup(value);
-  size_t cur_location = 0;
+#define LOG(...)                                                               \
+  do {                                                                         \
+    if (debug)                                                                 \
+      fprintf(stderr, "nix-ld-cache: " __VA_ARGS__);                           \
+  } while (0)
 
-  for (char *p = strtok(copied_value, ":"); p != NULL; p = strtok(NULL, ":")) {
-    struct stat st;
-    int rc;
-    LOG("TOK: %s\n", p);
+static bool debug;
+static bool enabled;
+static const ElfW(Phdr) *main_phdr;
+static size_t main_phnum;
+static char *library_path;
 
-    /* If the directory doesn't exist, there is no point looking into it later.
-     */
-    if (p[0] == '?' && (rc = stat(p + 1, &st)) != 0) {
-      LOG("SKIP: %s (%d)\n", p, rc);
+static size_t length_until(const char *s, const char *separators) {
+  size_t len = 0;
+
+  while (s[len] && !strchr(separators, s[len]))
+    len++;
+  return len;
+}
+
+static bool is_missing(const char *path) {
+  int err = _sys_faccessat(AT_FDCWD, path, R_OK, 0);
+
+  return err == -ENOENT || err == -ENOTDIR;
+}
+
+static bool is_mapped(const ElfW(Phdr) *phdr, size_t phnum,
+                      const ElfW(Phdr) *segment) {
+  for (size_t i = 0; i < phnum; i++) {
+    if (phdr[i].p_type == PT_LOAD && phdr[i].p_vaddr <= segment->p_vaddr &&
+        segment->p_vaddr + segment->p_memsz <=
+            phdr[i].p_vaddr + phdr[i].p_memsz)
+      return true;
+  }
+  return false;
+}
+
+static const char *find_cache_in_notes(const char *notes, size_t size,
+                                       size_t align) {
+  uint64_t pos = 0;
+
+  while (pos + sizeof(ElfW(Nhdr)) <= size) {
+    const ElfW(Nhdr) *note = (const void *)(notes + pos);
+    const char *name = (const char *)(note + 1);
+    uint64_t desc = ALIGN_UP(pos + sizeof(*note) + note->n_namesz, align);
+    uint64_t end = desc + note->n_descsz;
+
+    if (end > size)
+      return NULL;
+
+    if (note->n_type == NOTE_TYPE && note->n_namesz == sizeof(NOTE_NAME) &&
+        memcmp(name, NOTE_NAME, sizeof(NOTE_NAME)) == 0) {
+      /* The parser relies on the terminating empty string. */
+      if (note->n_descsz > 2 && !notes[end - 1] && !notes[end - 2])
+        return notes + desc;
+      return NULL;
+    }
+
+    pos = ALIGN_UP(end, align);
+  }
+  return NULL;
+}
+
+static const char *find_cache(ElfW(Addr) load_base, const ElfW(Phdr) *phdr,
+                              size_t phnum) {
+  for (size_t i = 0; i < phnum; i++) {
+    if (phdr[i].p_type != PT_NOTE || !is_mapped(phdr, phnum, &phdr[i]))
       continue;
-    }
 
-    /* TODO Bounds checks */
-    if (cur_location >= MAX_LOCATIONS) {
-      abort();
-    }
-    out->location[cur_location++] = p;
+    const char *cache =
+        find_cache_in_notes((const char *)(load_base + phdr[i].p_vaddr),
+                            phdr[i].p_memsz, phdr[i].p_align == 8 ? 8 : 4);
+    if (cache)
+      return cache;
+  }
+  return NULL;
+}
+
+/* patchelf may move the program headers, so they can't be found in memory. */
+static size_t read_phdrs(const char *path, ElfW(Phdr) *phdr) {
+  ElfW(Ehdr) ehdr;
+  size_t phnum = 0;
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+
+  if (fd < 0)
+    return 0;
+
+  if (pread(fd, &ehdr, sizeof(ehdr), 0) == sizeof(ehdr) &&
+      ehdr.e_phnum <= MAX_PHDRS) {
+    ssize_t size = ehdr.e_phnum * sizeof(*phdr);
+
+    if (pread(fd, phdr, size, ehdr.e_phoff) == size)
+      phnum = ehdr.e_phnum;
   }
 
-  LOG("Parse entry with %zu parts\n", cur_location);
+  close(fd);
+  return phnum;
+}
+
+static bool has_run_path(const struct link_map *map) {
+  for (const ElfW(Dyn) *dyn = map->l_ld; dyn && dyn->d_tag != DT_NULL; dyn++) {
+    if (dyn->d_tag == DT_RUNPATH || dyn->d_tag == DT_RPATH)
+      return true;
+  }
+  return false;
+}
+
+/* If in doubt, this returns true and we let the loader search. */
+static bool may_contain(const char *dir, size_t dir_len, const char *name) {
+  char path[PATH_MAX];
+  int len = dir_len;
+
+  /* The loader would have to expand $ORIGIN. */
+  if (dir_len >= PATH_MAX || memchr(dir, '$', dir_len))
+    return true;
+
+  if (len == 0) {
+    dir = ".";
+    len = 1;
+  }
+
+  snprintf(path, sizeof(path), "%.*s/%s", len, dir, name);
+  if (!is_missing(path))
+    return true;
+
+  snprintf(path, sizeof(path), "%.*s/glibc-hwcaps", len, dir);
+  return !is_missing(path);
+}
+
+static bool library_path_may_contain(const char *name) {
+  const char *dir = library_path;
+
+  while (dir) {
+    size_t len = length_until(dir, ":;");
+
+    if (may_contain(dir, len, name))
+      return true;
+    dir = dir[len] ? dir + len + 1 : NULL;
+  }
+  return false;
+}
+
+/*
+ * The cache is a sequence of NUL-terminated (needed, path-list) string pairs,
+ * followed by an empty string.
+ */
+static const char *find_path_list(const char *cache, const char *name) {
+  while (*cache) {
+    const char *paths = cache + strlen(cache) + 1;
+
+    if (!*paths)
+      return NULL;
+    if (strcmp(cache, name) == 0)
+      return paths;
+    cache = paths + strlen(paths) + 1;
+  }
+  return NULL;
+}
+
+/*
+ * Path-list elements are either =<absolute-path> for a resolved library or
+ * ?<dir> for a directory that has to be searched at runtime.
+ */
+static const char *resolve(const char *paths, const char *name) {
+  /* The loader copies this and doesn't call us concurrently. */
+  static char result[PATH_MAX];
+
+  while (paths) {
+    size_t len = length_until(paths, ":");
+
+    if (paths[0] == '=' && len <= sizeof(result)) {
+      strlcpy(result, paths + 1, len);
+      if (access(result, R_OK) == 0)
+        return result;
+    } else if (paths[0] != '?' || may_contain(paths + 1, len - 1, name)) {
+      return NULL;
+    }
+
+    paths = paths[len] ? paths + len + 1 : NULL;
+  }
+  return NULL;
+}
+
+__attribute__((constructor)) static void init(int argc, char **argv,
+                                              char **envp) {
+  const char *env_library_path = "";
+  bool has_interpreter = false;
+  bool secure = false;
+
+  (void)argc;
+  (void)argv;
+
+  for (; *envp; envp++) {
+    if (strncmp(*envp, "LD_LIBRARY_PATH=", 16) == 0)
+      env_library_path = *envp + 16;
+    if (strncmp(*envp, "NIX_LD_CACHE_DEBUG=", 19) == 0)
+      debug = true;
+  }
+
+  /* The auxiliary vector follows the environment. */
+  for (unsigned long *aux = (unsigned long *)(envp + 1); aux[0] != AT_NULL;
+       aux += 2) {
+    switch (aux[0]) {
+    case AT_PHDR:
+      main_phdr = (const void *)aux[1];
+      break;
+    case AT_PHNUM:
+      main_phnum = aux[1];
+      break;
+    case AT_BASE:
+      has_interpreter = aux[1] != 0;
+      break;
+    case AT_SECURE:
+      secure = aux[1] != 0;
+      break;
+    }
+  }
+
+  /* We can't see the options of `ld.so --library-path ... program`. */
+  enabled = main_phdr && has_interpreter && !secure;
+
+  /* Programs may overwrite their environment, so we need a copy. */
+  if (*env_library_path) {
+    size_t size = strlen(env_library_path) + 1;
+
+    library_path = mmap(NULL, size, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (library_path == MAP_FAILED)
+      enabled = false;
+    else
+      memcpy(library_path, env_library_path, size);
+  }
 }
 
 unsigned int la_version(unsigned int version) {
-  Elf64_Phdr *phdr = (Elf64_Phdr *)getauxval(AT_PHDR);
+  /* Some architectures only accept the exact version of the loader. */
+  return enabled ? version : 0;
+}
 
-  // Retrieve the number of program headers
-  unsigned long phnum = getauxval(AT_PHNUM);
+unsigned int la_objopen(struct link_map *map, Lmid_t lmid, uintptr_t *cookie) {
+  const char *cache = NULL;
 
-  LOG("Found %lu phdrs at %p\n", phnum, phdr);
-  // Determine load base for PIE binaries
-  /* TODO A PIE without PT_PHDR leaves load_base at 0 -> wild reads. */
-  ElfW(Addr) load_base = 0;
-  for (long i = 0; i < phnum; i++) {
-    if (phdr[i].p_type == PT_PHDR) {
-      load_base = (ElfW(Addr))phdr - phdr[i].p_vaddr;
-      break;
+  if (has_run_path(map)) {
+    if (lmid == LM_ID_BASE && !map->l_prev) {
+      cache = find_cache(map->l_addr, main_phdr, main_phnum);
+    } else {
+      ElfW(Phdr) phdr[MAX_PHDRS];
+      size_t phnum = read_phdrs(map->l_name, phdr);
+
+      cache = find_cache(map->l_addr, phdr, phnum);
     }
   }
-  LOG("Load base: %zx\n", (size_t)load_base);
 
-  const char *cache_data;
-  size_t cache_len;
-
-  // Parse PT_NOTE segments
-  for (long i = 0; i < phnum; i++) {
-    if (phdr[i].p_type == PT_NOTE) {
-      ElfW(Addr) note_start = load_base + phdr[i].p_vaddr;
-      ElfW(Addr) note_end = note_start + phdr[i].p_memsz;
-
-
-      size_t align = phdr[i].p_align == 8 ? 8 : 4;
-      ElfW(Nhdr) *note = (ElfW(Nhdr) *)note_start;
-
-      /* TODO Check that header, name and desc all fit before note_end. */
-      while ((ElfW(Addr))note < note_end) {
-        char *name = (char *)note + sizeof(ElfW(Nhdr));
-        void *desc =
-            (char *)note +
-            ((sizeof(ElfW(Nhdr)) + note->n_namesz + align - 1) & ~(align - 1));
-        size_t len = note->n_descsz;
-
-        /* TODO name may not be NUL-terminated. */
-        LOG("Note name: %s, Type: 0x%x, Length: %zu\n", name, note->n_type,
-            len);
-
-        /* TODO Also match the owner name, n_type alone is not unique. */
-        if (note->n_type == 0x63a86cb6U) {
-          cache_data = desc;
-          cache_len = len;
-          goto found;
-        }
-
-        note = (ElfW(Nhdr) *)((char *)desc +
-                              ((note->n_descsz + align - 1) & ~(align - 1)));
-      }
-    }
-  }
-  return LAV_CURRENT;
-
-found:
-
-    ;
-  size_t cur_cache_entry = 0;
-
-  for (const char *cur = cache_data; cur < cache_data + cache_len;) {
-    const char *key = cur;
-    /* TODO strlen may run past cache_data + cache_len. */
-    size_t key_len = strlen(cur);
-
-    if (key_len == 0)
-      break;
-
-    /* TODO val may start past the end, and strlen may run past it. */
-    const char *val = cur + key_len + 1;
-    size_t val_len = strlen(val);
-
-    /* TODO Check cur_cache_entry < MAX_CACHE_LEN. */
-    parse_entry(key, val, &cache[cur_cache_entry++]);
-
-    cur = val + val_len + 1;
-  }
-
-  LOG("DONE\n");
-  return LAV_CURRENT;
+  *cookie = cache ? (uintptr_t)cache | COOKIE_HAS_CACHE : 0;
+  return 0;
 }
 
 char *la_objsearch(const char *name, uintptr_t *cookie, unsigned int flag) {
-  if (flag != LA_SER_ORIG) {
+  if (flag != LA_SER_ORIG || !(*cookie & COOKIE_HAS_CACHE) || strchr(name, '/'))
+    return (char *)name;
+
+  const char *cache = (const char *)(*cookie & ~COOKIE_HAS_CACHE);
+  const char *paths = find_path_list(cache, name);
+  const char *result = NULL;
+
+  /* We are called before the loader searches LD_LIBRARY_PATH. */
+  if (paths && !library_path_may_contain(name))
+    result = resolve(paths, name);
+
+  if (!result) {
+    LOG("NOTFOUND: %s\n", name);
     return (char *)name;
   }
 
-  for (size_t i_cache = 0; i_cache < MAX_CACHE_LEN && cache[i_cache].so_name;
-       i_cache++) {
-    if (strcmp(name, cache[i_cache].so_name) != 0) {
-      continue;
-    }
-
-    for (size_t i_location = 0;
-         i_location < MAX_LOCATIONS && cache[i_cache].location[i_location];
-         i_location++) {
-      char type = cache[i_cache].location[i_location][0];
-      const char *loc = cache[i_cache].location[i_location] + 1;
-
-      switch (type) {
-      case '=':
-        LOG("FOUND: %s -> %s\n", name, loc);
-        return (char *)loc;
-      case '?':
-        LOG("TODO: %s -> %s\n", name, loc);
-        abort();
-        break;
-      }
-    }
-  }
-
-  LOG("NOTFOUND: %s\n", name);
-  return (char *)name;
+  LOG("FOUND: %s -> %s\n", name, result);
+  return (char *)result;
 }
