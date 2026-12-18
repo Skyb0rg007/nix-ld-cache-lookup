@@ -80,6 +80,16 @@ runCommandCC "nix-cache-lookup-tests" { nativeBuildInputs = [ patchelf ]; } ''
     mv outer moved
     check "libouter.so -> NOTFOUND" LD_LIBRARY_PATH=moved ./$kind
     mv moved outer
+
+    # Programs can load the plugin through DT_AUDIT instead of LD_AUDIT
+    $CC -$kind -o tagged-$kind main.c -Louter -louter -Wl,-rpath-link,inner -Wl,-rpath,$PWD/outer
+    patchelf --set-audit $plugin --build-resolution-cache tagged-$kind
+    ./$kind > expected
+    NIX_LD_CACHE_DEBUG=1 ./tagged-$kind > actual 2> log
+    cat actual log
+    diff expected actual
+    grep -F "libouter.so -> $PWD/outer/libouter.so" log
+    check "libouter.so -> $PWD/outer/libouter.so" ./tagged-$kind
   done
 
   touch $out

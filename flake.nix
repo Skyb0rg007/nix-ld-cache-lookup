@@ -20,7 +20,7 @@
     in
     {
       packages = forAllSystems (
-        pkgs: _:
+        pkgs: packages:
         let
           patchedNixpkgs = inputs.nixpkgs-patcher.lib.patchNixpkgs {
             inherit (inputs) nixpkgs;
@@ -30,12 +30,18 @@
             };
             patches = [ ./patches/generate-ld-cache-hook.patch ];
           };
+          pkgsPatched = import patchedNixpkgs { inherit (pkgs.stdenv.hostPlatform) system; };
         in
         {
           default = pkgs.callPackage ./package.nix { };
 
-          # A binary with the dynamic loader cache built in.
-          file = (import patchedNixpkgs { inherit (pkgs.stdenv.hostPlatform) system; }).file;
+          hook = pkgs.callPackage ./hook.nix { plugin = packages.default; };
+
+          file = pkgsPatched.file;
+          bat = pkgsPatched.bat;
+          bat-audit = pkgsPatched.bat.overrideAttrs (old: {
+            nativeBuildInputs = old.nativeBuildInputs ++ [ packages.hook ];
+          });
         }
       );
 
@@ -54,7 +60,10 @@
 
       checks = forAllSystems (
         pkgs: packages: {
-          default = pkgs.callPackage ./tests.nix { plugin = packages.default; };
+          default = pkgs.callPackage ./tests.nix {
+            plugin = packages.default;
+            inherit (packages.hook) patchelf;
+          };
         }
       );
     };
