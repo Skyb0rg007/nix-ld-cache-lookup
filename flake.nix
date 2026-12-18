@@ -38,6 +38,9 @@
           hook = pkgs.callPackage ./hook.nix { plugin = packages.default; };
 
           file = pkgsPatched.file;
+          file-audit = pkgsPatched.file.overrideAttrs (old: {
+            nativeBuildInputs = old.nativeBuildInputs ++ [ packages.hook ];
+          });
           bat = pkgsPatched.bat;
           bat-audit = pkgsPatched.bat.overrideAttrs (old: {
             nativeBuildInputs = old.nativeBuildInputs ++ [ packages.hook ];
@@ -48,12 +51,9 @@
       devShells = forAllSystems (
         pkgs: packages: {
           default = pkgs.mkShellNoCC {
-            packages = [ packages.file ];
+            packages = [ packages.file-audit ];
 
-            env = {
-              LD_AUDIT = "${packages.default}/lib/libnix_cache_lookup.so";
-              NIX_LD_CACHE_DEBUG = "1";
-            };
+            env.NIX_LD_CACHE_DEBUG = "1";
           };
         }
       );
