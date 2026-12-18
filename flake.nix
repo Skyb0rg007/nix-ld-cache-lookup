@@ -42,6 +42,10 @@
           bat-audit = pkgsPatched.bat.overrideAttrs (old: {
             nativeBuildInputs = old.nativeBuildInputs ++ [ packages.hook ];
           });
+          devenv = pkgsPatched.devenv;
+          devenv-audit = pkgsPatched.devenv.overrideAttrs (old: {
+            nativeBuildInputs = old.nativeBuildInputs ++ [ packages.hook ];
+          });
         }
       );
 
