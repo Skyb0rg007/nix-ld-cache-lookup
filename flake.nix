@@ -2,9 +2,9 @@
   description = "Nix Shared Library Cache Lookup PoC";
 
   inputs = {
-    # Merge of https://github.com/NixOS/nixpkgs/pull/582116 (patchelf 0.19.3)
-    # into staging. The toolchain is in the binary cache.
-    nixpkgs.url = "github:NixOS/nixpkgs/34a330d911c886a9dc03e604025079859aedcf8c";
+    # staging-next, which has patchelf 0.19.3 from
+    # https://github.com/NixOS/nixpkgs/pull/582116 and is in the binary cache.
+    nixpkgs.url = "github:NixOS/nixpkgs/dd6af258c4466f729147bc7fb4d6600f49114e6a";
 
     nixpkgs-patcher.url = "github:gepbird/nixpkgs-patcher";
   };
@@ -23,11 +23,8 @@
         pkgs: packages:
         let
           patchedNixpkgs = inputs.nixpkgs-patcher.lib.patchNixpkgs {
+            inherit pkgs;
             inherit (inputs) nixpkgs;
-            # bat is not in the binary cache and only prints failed patches.
-            pkgs = pkgs // {
-              bat = pkgs.writeShellScriptBin "bat" ''cat "''${@: -1}"'';
-            };
             patches = [ ./patches/generate-ld-cache-hook.patch ];
           };
           pkgsPatched = import patchedNixpkgs { inherit (pkgs.stdenv.hostPlatform) system; };
