@@ -34,6 +34,11 @@
 
           hook = pkgs.callPackage ./hook.nix { plugin = packages.default; };
 
+          bench = pkgs.callPackage ./bench.nix {
+            plugin = packages.default;
+            inherit (packages.hook) patchelf;
+          };
+
           file = pkgsPatched.file;
           file-audit = pkgsPatched.file.overrideAttrs (old: {
             nativeBuildInputs = old.nativeBuildInputs ++ [ packages.hook ];
