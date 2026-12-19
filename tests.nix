@@ -92,5 +92,14 @@ runCommandCC "nix-cache-lookup-tests" { nativeBuildInputs = [ patchelf ]; } ''
     check "libouter.so -> $PWD/outer/libouter.so" ./tagged-$kind
   done
 
+  # The headers of based/libouter.so aren't at its load base
+  mkdir based
+  $CC -shared -o based/libouter.so outer.c -Linner -linner -Wl,-rpath,$PWD/inner \
+    -Wl,-Ttext-segment=0x40000000
+  patchelf --build-resolution-cache based/libouter.so
+  $CC -o based-main main.c -Lbased -louter -Wl,-rpath-link,inner -Wl,-rpath,$PWD/based
+  patchelf --build-resolution-cache based-main
+  check "libinner.so -> $PWD/inner/libinner.so" ./based-main
+
   touch $out
 ''

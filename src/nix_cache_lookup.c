@@ -5,6 +5,7 @@
 #include "nolibc.h"
 
 #include <linux/auxvec.h>
+#include <linux/uio.h>
 
 #include "rtld_audit.h"
 
@@ -23,6 +24,7 @@ static bool enabled;
 static const ElfW(Phdr) *main_phdr;
 static size_t main_phnum;
 static char *library_path;
+static long pid;
 
 static size_t length_until(const char *s, const char *separators) {
   size_t len = 0;
@@ -95,8 +97,56 @@ static const char *find_cache(ElfW(Addr) load_base, const ElfW(Phdr) *phdr,
   return NULL;
 }
 
-/* patchelf may move the program headers, so they can't be found in memory. */
-static size_t read_phdrs(const char *path, ElfW(Phdr) *phdr) {
+/* Fails instead of crashing if the memory isn't readable. */
+static size_t read_memory(void *dst, const void *src, size_t size) {
+  struct iovec local = {dst, size};
+  struct iovec remote = {(void *)src, size};
+  long n = __nolibc_syscall6(__NR_process_vm_readv, pid, &local, 1, &remote, 1,
+                             0);
+
+  return n < 0 ? 0 : n;
+}
+
+/*
+ * Linkers map the ELF and program headers with the first segment, at the load
+ * base. Check that before trusting them, since the address may be unmapped or
+ * belong to something else.
+ */
+static size_t read_phdrs_from_memory(const struct link_map *map,
+                                     ElfW(Phdr) *phdr) {
+  struct {
+    ElfW(Ehdr) ehdr;
+    ElfW(Phdr) phdr[MAX_PHDRS];
+  } buf;
+  size_t got = read_memory(&buf, (const void *)map->l_addr, sizeof(buf));
+  const ElfW(Ehdr) *ehdr = &buf.ehdr;
+
+  if (got < sizeof(*ehdr) || memcmp(ehdr->e_ident, ELFMAG, SELFMAG) != 0 ||
+      ehdr->e_phentsize != sizeof(*phdr) || ehdr->e_phnum > MAX_PHDRS)
+    return 0;
+
+  size_t start = ehdr->e_phoff;
+  size_t size = ehdr->e_phnum * sizeof(*phdr);
+
+  if (start > got || size > got - start)
+    return 0;
+  memcpy(phdr, (const char *)&buf + start, size);
+
+  bool headers_mapped = false;
+  bool dynamic_matches = false;
+
+  for (size_t i = 0; i < ehdr->e_phnum; i++) {
+    if (phdr[i].p_type == PT_LOAD && phdr[i].p_offset == 0 &&
+        phdr[i].p_vaddr == 0 && phdr[i].p_filesz >= start + size)
+      headers_mapped = true;
+    if (phdr[i].p_type == PT_DYNAMIC &&
+        map->l_addr + phdr[i].p_vaddr == (ElfW(Addr))map->l_ld)
+      dynamic_matches = true;
+  }
+  return headers_mapped && dynamic_matches ? ehdr->e_phnum : 0;
+}
+
+static size_t read_phdrs_from_file(const char *path, ElfW(Phdr) *phdr) {
   ElfW(Ehdr) ehdr;
   size_t phnum = 0;
   int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -244,6 +294,8 @@ __attribute__((constructor)) static void init(int argc, char **argv,
     }
   }
 
+  pid = __nolibc_syscall0(__NR_getpid);
+
   /* We can't see the options of `ld.so --library-path ... program`. */
   enabled = main_phdr && has_interpreter && !secure;
 
@@ -273,7 +325,10 @@ unsigned int la_objopen(struct link_map *map, Lmid_t lmid, uintptr_t *cookie) {
       cache = find_cache(map->l_addr, main_phdr, main_phnum);
     } else {
       ElfW(Phdr) phdr[MAX_PHDRS];
-      size_t phnum = read_phdrs(map->l_name, phdr);
+      size_t phnum = read_phdrs_from_memory(map, phdr);
+
+      if (!phnum)
+        phnum = read_phdrs_from_file(map->l_name, phdr);
 
       cache = find_cache(map->l_addr, phdr, phnum);
     }
