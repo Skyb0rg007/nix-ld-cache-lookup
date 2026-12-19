@@ -10,6 +10,7 @@
 #include "rtld_audit.h"
 
 #define MAX_PHDRS 64
+#define MAX_ENTRIES 1024
 
 #define NOTE_NAME "NixOS"
 #define NOTE_TYPE 0x63a86cb6U
@@ -221,7 +222,7 @@ static bool library_path_may_contain(const char *name) {
  * The cache is a sequence of NUL-terminated (needed, path-list) string pairs,
  * followed by an empty string.
  */
-static const char *find_path_list(const char *cache, const char *name) {
+static const char *scan_path_list(const char *cache, const char *name) {
   while (*cache) {
     const char *paths = cache + strlen(cache) + 1;
 
@@ -230,6 +231,56 @@ static const char *find_path_list(const char *cache, const char *name) {
     if (strcmp(cache, name) == 0)
       return paths;
     cache = paths + strlen(paths) + 1;
+  }
+  return NULL;
+}
+
+/*
+ * The loader looks up all libraries of one object before it moves on to the
+ * next, so index the cache that was used last. patchelf sorts the entries by
+ * name, which lets us use binary search instead of scanning the whole cache
+ * for every library.
+ */
+static const char *indexed_cache;
+static const char *entries[MAX_ENTRIES];
+static size_t num_entries;
+
+static void build_index(const char *cache) {
+  const char *entry = cache;
+
+  indexed_cache = cache;
+  for (num_entries = 0; *entry; num_entries++) {
+    const char *paths = entry + strlen(entry) + 1;
+
+    if (!*paths || num_entries == MAX_ENTRIES ||
+        (num_entries && strcmp(entries[num_entries - 1], entry) >= 0)) {
+      num_entries = 0;
+      return;
+    }
+    entries[num_entries] = entry;
+    entry = paths + strlen(paths) + 1;
+  }
+}
+
+static const char *find_path_list(const char *cache, const char *name) {
+  size_t low = 0, high;
+
+  if (cache != indexed_cache)
+    build_index(cache);
+  if (!num_entries)
+    return scan_path_list(cache, name);
+
+  high = num_entries;
+  while (low < high) {
+    size_t mid = low + (high - low) / 2;
+    int cmp = strcmp(entries[mid], name);
+
+    if (cmp == 0)
+      return entries[mid] + strlen(entries[mid]) + 1;
+    if (cmp < 0)
+      low = mid + 1;
+    else
+      high = mid;
   }
   return NULL;
 }
@@ -333,6 +384,10 @@ unsigned int la_objopen(struct link_map *map, Lmid_t lmid, uintptr_t *cookie) {
       cache = find_cache(map->l_addr, phdr, phnum);
     }
   }
+
+  /* The object may have been loaded where a closed one was. */
+  if (cache == indexed_cache)
+    indexed_cache = NULL;
 
   *cookie = cache ? (uintptr_t)cache | COOKIE_HAS_CACHE : 0;
   return 0;

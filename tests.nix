@@ -101,5 +101,20 @@ runCommandCC "nix-cache-lookup-tests" { nativeBuildInputs = [ patchelf ]; } ''
   patchelf --build-resolution-cache based-main
   check "libinner.so -> $PWD/inner/libinner.so" ./based-main
 
+  # Looked up in a different order than the cache is sorted
+  for lib in zeta alpha mid; do
+    mkdir -p many/$lib
+    echo "int $lib(void) { return 0; }" > $lib.c
+    $CC -shared -Wl,-soname,lib$lib.so -o many/$lib/lib$lib.so $lib.c
+  done
+  echo 'int zeta(void), alpha(void), mid(void);
+    int main(void) { return zeta() + alpha() + mid(); }' > many.c
+  $CC -o many-main many.c many/zeta/libzeta.so many/alpha/libalpha.so many/mid/libmid.so \
+    -Wl,-rpath,$PWD/many/zeta:$PWD/many/alpha:$PWD/many/mid
+  patchelf --build-resolution-cache many-main
+  for lib in zeta alpha mid; do
+    check "lib$lib.so -> $PWD/many/$lib/lib$lib.so" ./many-main
+  done
+
   touch $out
 ''
